@@ -1,51 +1,85 @@
 """PDF / DOCX text extraction with three-tier structured parsing.
 
 Parsing priority for PDF:
-  1. GROBID API  — ML-based, handles all academic formats
+  1. GROBID API  — ML-based, opt-in because it uploads the file to a third party
   2. Font-size layout analysis — pdfplumber char-level font data
-  3. Regex heuristics — existing fallback (also used for DOCX)
+  3. Regex heuristics — fallback (also used for DOCX)
+
+Every path is bounded (pages, characters, archive size) because the input is an
+arbitrary user-supplied file.
 """
 
 import io
 import re
-import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 
 import requests
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
+
+from src import config
+from src.text_processor import (
+    extract_abstract, extract_body, extract_keywords, extract_title,
+)
+
+
+class DocumentError(Exception):
+    """Rejected or unparseable upload; `code` maps to the i18n key err_doc_<code>."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def sniff_kind(data: bytes, filename: str) -> str:
+    """Validate size, extension and magic bytes; return 'pdf' or 'docx'."""
+    if len(data) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise DocumentError("too_large")
+    suffix = Path(filename.lower()).suffix
+    if suffix == ".pdf" and b"%PDF-" in data[:1024]:
+        return "pdf"
+    if suffix == ".docx" and data[:4] == b"PK\x03\x04":
+        return "docx"
+    raise DocumentError("bad_type")
 
 
 # ── GROBID ─────────────────────────────────────────────────────────────────────
 
-_GROBID_URL     = "https://kermitt2-grobid.hf.space/api/processFulltextDocument"
-_GROBID_TIMEOUT = 30
-_TEI_NS         = {"tei": "http://www.tei-c.org/ns/1.0"}
+_TEI_NS = {"tei": "http://www.tei-c.org/ns/1.0"}
 
 
-def _grobid_parse(file_bytes: bytes) -> Optional[dict]:
-    """Call public GROBID API; return structured dict or None."""
+def grobid_parse(file_bytes: bytes) -> Optional[dict]:
+    """Upload the PDF to the configured GROBID service; return dict or None."""
     try:
-        resp = requests.post(
-            _GROBID_URL,
+        with requests.post(
+            config.GROBID_URL,
             files={"input": ("paper.pdf", file_bytes, "application/pdf")},
             data={"consolidateHeader": "0"},
-            timeout=_GROBID_TIMEOUT,
-        )
-    except Exception:
+            timeout=config.GROBID_TIMEOUT,
+            allow_redirects=False,
+            stream=True,
+        ) as resp:
+            if resp.status_code != 200:
+                return None
+            body = bytearray()
+            for chunk in resp.iter_content(65536):
+                body += chunk
+                if len(body) > config.MAX_RESPONSE_BYTES:
+                    return None
+    except requests.RequestException:
         return None
 
-    if resp.status_code != 200:
-        return None
-
-    return _parse_tei(resp.text)
+    return _parse_tei(body.decode("utf-8", "replace"))
 
 
 def _parse_tei(xml_text: str) -> Optional[dict]:
     """Extract title / abstract / keywords / body from GROBID TEI XML."""
     try:
         root = ET.fromstring(xml_text)
-    except ET.ParseError:
+    except (ET.ParseError, DefusedXmlException, ValueError):
         return None
 
     ns = _TEI_NS
@@ -64,7 +98,7 @@ def _parse_tei(xml_text: str) -> Optional[dict]:
 
     # ── abstract ───────────────────────────────────────────────────────────────
     paras = root.findall(".//tei:profileDesc/tei:abstract//tei:p", ns)
-    abstract = " ".join((p.text or "").strip() for p in paras).strip()
+    abstract = " ".join("".join(p.itertext()).strip() for p in paras).strip()
     if not abstract:
         ab = root.find(".//tei:profileDesc/tei:abstract", ns)
         if ab is not None:
@@ -78,74 +112,74 @@ def _parse_tei(xml_text: str) -> Optional[dict]:
 
     # ── body (first 4 000 chars of paragraph text) ────────────────────────────
     body_paras = root.findall(".//tei:text/tei:body//tei:p", ns)
-    body = " ".join((p.text or "").strip() for p in body_paras)[:4000]
+    body = " ".join("".join(p.itertext()).strip() for p in body_paras)[:4000]
 
     if not title and not abstract:
         return None
 
     raw_text = f"{title}\n\n{abstract}\n\n{body}"
     return {
-        "title":    title,
-        "abstract": abstract,
-        "keywords": keywords,
+        "title":    title[:config.MAX_TITLE_CHARS],
+        "abstract": abstract[:config.MAX_ABSTRACT_CHARS],
+        "keywords": [k[:60] for k in keywords[:config.MAX_KEYWORDS]],
         "body":     body,
-        "raw_text": raw_text,
+        "raw_text": raw_text[:config.MAX_TEXT_CHARS],
     }
 
 
-# ── Font-size layout analysis ──────────────────────────────────────────────────
+# ── PDF (single bounded pass shared by layout and regex parsing) ───────────────
 
-def _layout_parse(file_bytes: bytes) -> Optional[dict]:
-    """Detect title via pdfplumber font-size; use column-aware text for the rest."""
-    try:
-        import pdfplumber
-    except ImportError:
-        return None
+def _parse_pdf(file_bytes: bytes) -> dict:
+    import pdfplumber
 
-    try:
-        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-            if not pdf.pages:
-                return None
+    with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+        pages = pdf.pages[:config.MAX_PDF_PAGES]
+        if not pages:
+            raise DocumentError("failed")
 
-            page1 = pdf.pages[0]
-            chars = page1.chars
+        try:
+            font_title = _detect_title_by_font(pages[0].chars, pages[0].height)
+        except Exception:  # noqa: BLE001 - layout analysis is best-effort
+            font_title = ""
 
-            # Column-aware full text (handles two-column IEEE/ACM layouts)
-            full_text = _extract_text_from_pdf(pdf)
+        full_text = _extract_text_from_pages(pages)
 
-            if not chars or not full_text.strip():
-                return None
-
-            title = _detect_title_by_font(chars, page1.height)
-            if not title:
-                return None
-
-            from src.text_processor import (
-                extract_abstract, extract_keywords, extract_body,
-            )
-            abstract = extract_abstract(full_text)
-            keywords = extract_keywords(full_text)
-            body     = extract_body(full_text)
-
-            return {
-                "title":    title,
-                "abstract": abstract,
-                "keywords": keywords,
-                "body":     body,
-                "raw_text": full_text,
-            }
-    except Exception:
-        return None
+    if font_title and full_text.strip():
+        return _structured(full_text, font_title, "Layout")
+    return _structured(full_text, extract_title(full_text), "Regex")
 
 
-def _extract_text_from_pdf(pdf) -> str:
-    """Extract text from all pages with two-column layout awareness."""
-    parts = []
-    for page in pdf.pages:
-        text = _extract_page_text_smart(page)
+def _extract_text_from_pages(pages) -> str:
+    """Column-aware text of the leading pages, stopping once enough is collected.
+
+    Only title, abstract, keywords and the first 4 000 body characters are
+    compared, so decoding hundreds of further pages is wasted work.
+    """
+    parts: list[str] = []
+    total = 0
+    for page in pages:
+        try:
+            text = _extract_page_text_smart(page)
+        except Exception:  # noqa: BLE001 - fall back to basic extraction
+            text = page.extract_text() or ""
+        page.close()                      # release pdfplumber's per-page cache
         if text:
             parts.append(text)
-    return _join_hyphens("\n".join(parts))
+            total += len(text)
+        if total >= config.MAX_TEXT_CHARS:
+            break
+    return _join_hyphens("\n".join(parts))[:config.MAX_TEXT_CHARS]
+
+
+def _structured(text: str, title: str, parse_source: str) -> dict:
+    return {
+        "raw_text":     text,
+        "title":        title[:config.MAX_TITLE_CHARS],
+        "abstract":     extract_abstract(text)[:config.MAX_ABSTRACT_CHARS],
+        "keywords":     extract_keywords(text)[:config.MAX_KEYWORDS],
+        "body":         extract_body(text),
+        "parse_source": parse_source,
+    }
 
 
 def _extract_page_text_smart(page) -> str:
@@ -228,22 +262,6 @@ def _find_column_split(words: list, page_width: float) -> Optional[float]:
         return None
 
     return min_x
-
-
-def _words_to_text(words: list) -> str:
-    """Reconstruct text from extract_words() output, grouping by row."""
-    if not words:
-        return ""
-
-    buckets: dict = defaultdict(list)
-    for w in words:
-        key = round(w["top"] / 2) * 2
-        buckets[key].append(w)
-
-    return "\n".join(
-        " ".join(w["text"] for w in sorted(buckets[k], key=lambda w: w["x0"]))
-        for k in sorted(buckets)
-    )
 
 
 def _join_hyphens(text: str) -> str:
@@ -336,83 +354,49 @@ def _detect_title_by_font(chars: list, page_height: float) -> str:
     return ""
 
 
-# ── Plain text extraction (original) ──────────────────────────────────────────
+# ── DOCX ───────────────────────────────────────────────────────────────────────
 
-def parse_pdf(file_bytes: bytes) -> str:
+def _check_docx_archive(file_bytes: bytes) -> None:
+    """Reject decompression bombs before python-docx inflates anything.
+
+    zipfile never inflates a member beyond its declared size, so checking the
+    declared sizes is sufficient.
+    """
     try:
-        import pdfplumber
-    except ImportError:
-        raise ImportError("pdfplumber is required: pip install pdfplumber")
-
-    try:
-        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-            return _join_hyphens(_extract_text_from_pdf(pdf))
-    except Exception:
-        # Last-resort: basic extraction without column handling
-        with __import__("pdfplumber").open(io.BytesIO(file_bytes)) as pdf:
-            return "\n".join(
-                p.extract_text() or "" for p in pdf.pages
-            )
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+            members = archive.infolist()
+    except (zipfile.BadZipFile, ValueError, OSError):
+        raise DocumentError("failed") from None
+    xml_size = sum(m.file_size for m in members
+                   if m.filename.lower().endswith((".xml", ".rels")))
+    if (len(members) > config.MAX_DOCX_MEMBERS
+            or xml_size > config.MAX_DOCX_XML_MB * 1024 * 1024
+            or sum(m.file_size for m in members) > config.MAX_DOCX_TOTAL_MB * 1024 * 1024):
+        raise DocumentError("too_complex")
 
 
-def parse_docx(file_bytes: bytes) -> str:
-    try:
-        from docx import Document
-    except ImportError:
-        raise ImportError("python-docx is required: pip install python-docx")
+def _parse_docx(file_bytes: bytes) -> dict:
+    from docx import Document
 
-    doc = Document(io.BytesIO(file_bytes))
-    return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-
-
-def parse_uploaded_file(uploaded_file) -> str:
-    """Backward-compatible: return plain text from uploaded file."""
-    file_bytes = uploaded_file.read()
-    name = uploaded_file.name.lower()
-    if name.endswith(".pdf"):
-        return parse_pdf(file_bytes)
-    elif name.endswith((".docx", ".doc")):
-        return parse_docx(file_bytes)
-    else:
-        raise ValueError(f"Unsupported file type: {Path(name).suffix}")
+    _check_docx_archive(file_bytes)
+    parts: list[str] = []
+    total = 0
+    for paragraph in Document(io.BytesIO(file_bytes)).paragraphs:
+        text = paragraph.text
+        if not text.strip():
+            continue
+        parts.append(text[:config.MAX_TEXT_CHARS - total])
+        total += len(parts[-1]) + 1
+        if total >= config.MAX_TEXT_CHARS:
+            break
+    raw_text = "\n".join(parts)
+    return _structured(raw_text, extract_title(raw_text), "Regex")
 
 
 # ── Main structured entry point ───────────────────────────────────────────────
 
-def parse_paper_structured(uploaded_file) -> dict:
-    """Return a structured dict with keys: title, abstract, keywords, body,
-    raw_text, parse_source.
-
-    parse_source values: 'GROBID' | 'Layout' | 'Regex'
+def parse_document(file_bytes: bytes, kind: str) -> dict:
+    """Local (offline) parsing.  Returns title, abstract, keywords, body,
+    raw_text and parse_source ('Layout' | 'Regex').
     """
-    file_bytes = uploaded_file.read()
-    uploaded_file.seek(0)
-    name = getattr(uploaded_file, "name", "").lower()
-    is_pdf = name.endswith(".pdf")
-
-    if is_pdf:
-        result = _grobid_parse(file_bytes)
-        if result:
-            return {**result, "parse_source": "GROBID"}
-
-        result = _layout_parse(file_bytes)
-        if result:
-            return {**result, "parse_source": "Layout"}
-
-    # Regex fallback (also the only path for DOCX)
-    from src.text_processor import (
-        extract_abstract, extract_body, extract_keywords, extract_title,
-    )
-    if is_pdf:
-        raw_text = parse_pdf(file_bytes)
-    else:
-        raw_text = parse_docx(file_bytes)
-
-    return {
-        "raw_text":     raw_text,
-        "title":        extract_title(raw_text),
-        "abstract":     extract_abstract(raw_text),
-        "keywords":     extract_keywords(raw_text),
-        "body":         extract_body(raw_text),
-        "parse_source": "Regex",
-    }
+    return _parse_pdf(file_bytes) if kind == "pdf" else _parse_docx(file_bytes)

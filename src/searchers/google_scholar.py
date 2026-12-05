@@ -3,21 +3,22 @@
 import time
 from typing import Generator
 
+from src.searchers.http import SearchError
+
 
 def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[dict, None, None]:
     """Yield paper dicts from Google Scholar.
 
     Note: scholarly scrapes Google Scholar and may be rate-limited.
-    If it fails, a warning is printed and the generator returns empty.
+    If it fails, SearchError is raised so the UI can say so.
 
     api_key is unused (Google Scholar needs none) but kept so every searcher
     shares one call signature for src/sources.py's uniform dispatch.
     """
     try:
         from scholarly import scholarly as _scholarly
-    except ImportError:
-        print("[GoogleScholar] scholarly required: pip install scholarly")
-        return
+    except ImportError as e:
+        raise SearchError(f"scholarly could not be imported: {e}") from None
 
     try:
         search_gen = _scholarly.search_pubs(query)
@@ -70,11 +71,11 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
             count += 1
 
             # Brief pause to reduce chance of being blocked
-            time.sleep(0.5)
+            if count < max_results:
+                time.sleep(0.5)
 
-    except Exception as e:
-        err = str(e)
-        if "MaxTriesExceeded" in err or "CaptchaError" in err or "bot" in err.lower():
-            print("[GoogleScholar] Rate limited or CAPTCHA triggered. Try again later.")
-        else:
-            print(f"[GoogleScholar] Error: {e}")
+    except Exception as e:  # noqa: BLE001 - scholarly raises many types
+        err = f"{type(e).__name__}: {e}"
+        if "MaxTriesExceeded" in err or "Captcha" in err or "bot" in err.lower():
+            raise SearchError("rate limited or CAPTCHA triggered; try again later") from None
+        raise SearchError(err[:200]) from None

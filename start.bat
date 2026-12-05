@@ -24,18 +24,22 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:: Install packages on first run
-python -c "import streamlit" >nul 2>&1
+:: Private environment for this project
+if not exist ".venv\Scripts\python.exe" (
+    echo [INFO] Creating virtual environment...
+    python -m venv .venv
+    if errorlevel 1 goto :install_failed
+)
+
+:: Install on first run and again whenever requirements.txt changes
+fc /b requirements.txt ".venv\requirements.installed" >nul 2>&1
 if errorlevel 1 (
-    echo [INFO] First run - installing required packages...
+    echo [INFO] Installing / updating required packages...
     echo(
-    pip install -r requirements.txt
-    if errorlevel 1 (
-        echo(
-        echo [ERROR] Installation failed. Check your internet connection.
-        pause
-        exit /b 1
-    )
+    ".venv\Scripts\python.exe" -m pip install --upgrade pip setuptools
+    ".venv\Scripts\python.exe" -m pip install --upgrade -r requirements.txt
+    if errorlevel 1 goto :install_failed
+    copy /y requirements.txt ".venv\requirements.installed" >nul
     echo(
     echo [OK] Packages installed successfully.
     echo(
@@ -46,6 +50,13 @@ echo Close this window to stop the server.
 echo ============================================
 echo(
 
-streamlit run app.py --browser.gatherUsageStats false
+".venv\Scripts\python.exe" -m streamlit run app.py --browser.gatherUsageStats false
 
 pause
+exit /b 0
+
+:install_failed
+echo(
+echo [ERROR] Installation failed. Check your internet connection.
+pause
+exit /b 1

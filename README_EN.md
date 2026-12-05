@@ -11,7 +11,7 @@ A plagiarism detection tool designed for graduate students. Upload your thesis (
 
 | Feature | Description |
 |---------|-------------|
-| 📄 Smart Document Parsing | Three-tier PDF parsing: GROBID ML → font-size layout → Regex; handles all major conference/journal formats |
+| 📄 Smart Document Parsing | Three-tier PDF parsing: GROBID ML (optional) → font-size analysis → Regex |
 | 🔎 Multi-source Search | Semantic Scholar, arXiv, CrossRef, Taiwan NDLTD, Google Scholar, Springer |
 | 📚 Database Coverage | IEEE, ACM, Springer journals & books, Elsevier, Nature, arXiv, Taiwan theses — 200M+ papers |
 | 📊 Similarity Analysis | TF-IDF cosine + N-gram fingerprint + keyword overlap (3-layer) |
@@ -36,6 +36,12 @@ Plagiarism/
 ├── src/
 │   ├── i18n.py                   # Multi-language translations (zh/en/ja)
 │   ├── document_parser.py        # PDF / DOCX text extraction
+│   ├── config.py                 # Runtime limits
+│   ├── security.py               # Output encoding and sanitising
+│   ├── parse_service.py          # Parser scheduling and timeouts
+│   ├── parse_worker.py           # Isolated parser process
+│   ├── search_service.py         # Parallel search and scoring
+│   ├── report.py                 # Result rendering and CSV export
 │   ├── text_processor.py         # Title, abstract, keyword extraction
 │   ├── similarity.py             # Similarity scoring
 │   ├── fingerprint.py            # Winnowing N-gram fingerprint algorithm
@@ -80,6 +86,17 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 Browser opens at `http://localhost:8501`.
+
+---
+
+## 🔒 Security and Performance
+
+- **Local only**: there is no login, so the app listens on `localhost` by default. To share it on your network deliberately: `streamlit run app.py --server.address 0.0.0.0`
+- **Privacy**: PDFs are parsed locally by default. Only a search string built from the title and keywords goes to the academic APIs (ticking GROBID uploads the whole file).
+- **Upload limits**: PDF / `.docx` only (legacy `.doc` is not supported), 20 MB max; parsing runs in a separate process with time and memory limits. Only the first 40 pages / 60,000 characters are read.
+- **Parallel search**: all sources are queried at once with a 45-second overall limit; failed or timed-out sources are reported as warnings.
+- **Tuning**: see `src/config.py`; every limit can be overridden with a `PC_*` environment variable.
+- **Tests**: `python -m unittest discover -s tests -t .`
 
 ---
 
@@ -231,13 +248,13 @@ User uploads PDF/DOCX
 
 | Tier | When used | Advantage |
 |------|-----------|-----------|
-| 🤖 GROBID | Default (auto on PDF upload) | ML-based; handles IEEE / ACM / Springer / Nature / arXiv and more without any configuration |
-| 📐 Font-size + layout analysis | GROBID timeout or failure | Runs locally; uses x0-start band density to find the column gutter; extracts left and right columns with `within_bbox`; uses gutter-crossing detection to separate the full-width header (title/authors) from the two-column body; applies 9 pt edge padding so column-edge characters aren't clipped; skips drop caps and running page headers via font-size tiers |
+| 🤖 GROBID | Only when "Parse PDFs with external GROBID" is ticked (off by default, because the whole PDF is uploaded to a third party) | Handles all major formats (IEEE / ACM / Springer / Nature / arXiv etc.) |
+| 📐 Font-size + layout analysis | GROBID disabled or failed | Runs locally; uses x0-start band density to find the column gutter; extracts left and right columns with `within_bbox`; uses gutter-crossing detection to separate the full-width header (title/authors) from the two-column body; applies 9 pt edge padding so column-edge characters aren't clipped; skips drop caps and running page headers via font-size tiers |
 | 🔤 Regex | DOCX or both upper tiers failed | Handles IEEE inline `Abstract—` and detects author-line artefacts |
 
 **Two-column formats tested**: IEEE Transactions (two-column, abstract in columns), ACM SIGCONF-style federated-learning paper — both extract correctly with proper column order and no word merging.
 
-> **GROBID latency note**: Uses the public Hugging Face Space. Cold-start on the first call can take 10–30 s; subsequent calls typically take 3–5 s. To use a self-hosted instance, change `_GROBID_URL` in `document_parser.py`.
+> **GROBID latency note**: Uses the public Hugging Face Space. Cold-start on the first call can take 10–30 s; subsequent calls typically take 3–5 s. For speed or privacy, self-host GROBID with Docker and point the `PC_GROBID_URL` environment variable at it.
 
 ### Get a Semantic Scholar API Key
 1. Go to https://www.semanticscholar.org/product/api
@@ -296,6 +313,7 @@ Recommended:
 | scikit-learn | TF-IDF similarity |
 | requests | HTTP API calls (incl. Springer / CrossRef) |
 | pandas | Data handling & CSV export |
-| jieba | Chinese tokenization (fallback) |
 | beautifulsoup4 + lxml | NDLTD HTML parsing |
 | scholarly | Google Scholar search |
+| defusedxml | Safe XML parsing |
+| psutil | Parser memory watchdog |

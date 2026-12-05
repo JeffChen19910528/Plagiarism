@@ -5,9 +5,11 @@ falls back to CrossRef filtered to the Springer DOI prefix (10.1007) otherwise.
 Free API keys: https://dev.springernature.com/
 """
 
-import re
-import requests
 from typing import Generator
+
+from src import config
+from src.searchers.http import SearchError, get_json
+from src.security import clean_text
 
 _SPRINGER_API_URL = "https://api.springer.com/metadata/json"
 _CROSSREF_URL     = "https://api.crossref.org/works"
@@ -22,8 +24,17 @@ def search(
     """Yield combined journal-article and book-chapter results from Springer."""
     half = max(max_results // 2, 1)
     rest = max(max_results - half, 1)
-    yield from _search_type(query, half, api_key, "Journal Article", "Springer Journal")
-    yield from _search_type(query, rest, api_key, "Book Chapter",    "Springer Book")
+    errors: list[str] = []
+    for limit, content_type, label in (
+        (half, "Journal Article", "Springer Journal"),
+        (rest, "Book Chapter",    "Springer Book"),
+    ):
+        try:
+            yield from _search_type(query, limit, api_key, content_type, label)
+        except SearchError as e:        # one type failing must not hide the other
+            errors.append(f"{content_type}: {e}")
+    if errors:
+        raise SearchError("; ".join(errors))
 
 
 def _search_type(
@@ -53,13 +64,7 @@ def _via_springer_api(
         "p":       max_results,
         "api_key": api_key,
     }
-    try:
-        resp = requests.get(_SPRINGER_API_URL, params=params, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"[Springer API] {content_type} error: {e}")
-        return
+    data = get_json(_SPRINGER_API_URL, params=params, secret=api_key)
 
     for record in data.get("records", []):
         abstract = (record.get("abstract") or "").strip()
@@ -108,19 +113,13 @@ def _via_crossref(
         "select": "title,abstract,author,published,URL,DOI,container-title",
         "mailto": _CROSSREF_MAILTO,
     }
-    try:
-        resp = requests.get(_CROSSREF_URL, params=params, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"[Springer/CrossRef] {content_type} error: {e}")
-        return
+    data = get_json(_CROSSREF_URL, params=params)
 
     for item in data.get("message", {}).get("items", []):
         abstract = item.get("abstract") or ""
         if not abstract:
             continue
-        abstract = re.sub(r"<[^>]+>", " ", abstract).strip()
+        abstract = clean_text(abstract, config.MAX_ABSTRACT_CHARS)
         if len(abstract) < 30:
             continue
 

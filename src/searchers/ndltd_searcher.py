@@ -1,9 +1,10 @@
 """Search Taiwan NDLTD — 國家圖書館碩博士論文知識加值系統 (ndltd.ncl.edu.tw)."""
 
 import re
-import requests
 from typing import Generator
-from urllib.parse import quote
+from urllib.parse import urljoin
+
+from src.searchers.http import SearchError, get
 
 SEARCH_URL = "https://ndltd.ncl.edu.tw/cgi-bin/gs32/gsweb.cgi"
 HEADERS = {
@@ -26,8 +27,10 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
     try:
         from bs4 import BeautifulSoup
     except ImportError:
-        print("[NDLTD] beautifulsoup4 required: pip install beautifulsoup4 lxml")
-        return
+        raise SearchError("beautifulsoup4 and lxml are required") from None
+
+    # Quotes would terminate the CGI query expression and inject operators.
+    query = " ".join(re.sub(r'["\'\\=()]', " ", query).split())
 
     # kinda = keyword in all fields; s param uses CGI query syntax
     params = {
@@ -38,15 +41,8 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
         "action": "setquery",
     }
 
-    try:
-        resp = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=20)
-        resp.encoding = "utf-8"
-        if resp.status_code != 200:
-            print(f"[NDLTD] HTTP {resp.status_code}")
-            return
-    except requests.RequestException as e:
-        print(f"[NDLTD] Request error: {e}")
-        return
+    resp = get(SEARCH_URL, params=params, headers=HEADERS, timeout=20)
+    resp.encoding = "utf-8"
 
     soup = BeautifulSoup(resp.text, "lxml")
     count = 0
@@ -79,8 +75,7 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
             if len(title) < 10:
                 continue
             href = link.get("href", "")
-            if not href.startswith("http"):
-                href = "https://ndltd.ncl.edu.tw" + href
+            href = urljoin(SEARCH_URL, href)
             yield {
                 "title": title,
                 "abstract": "",
@@ -109,8 +104,7 @@ def _parse_row(row) -> dict | None:
 
     title = title_link.get_text(strip=True)
     href  = title_link.get("href", "")
-    if not href.startswith("http"):
-        href = "https://ndltd.ncl.edu.tw" + href
+    href = urljoin(SEARCH_URL, href)
 
     # Remaining cells for metadata
     texts = [c.get_text(strip=True) for c in cells]
@@ -142,8 +136,7 @@ def _parse_block(block) -> dict | None:
     a = block.find("a")
     if a:
         href = a.get("href", "")
-        if not href.startswith("http"):
-            href = "https://ndltd.ncl.edu.tw" + href
+        href = urljoin(SEARCH_URL, href)
 
     texts = block.get_text(separator=" ", strip=True)
     year    = _extract_year([texts])

@@ -1,8 +1,8 @@
 """Search Semantic Scholar API (free, covers IEEE/ACM/arXiv/Nature etc.)."""
 
-import time
-import requests
 from typing import Generator
+
+from src.searchers.http import get_json
 
 BASE_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 FIELDS = "title,abstract,year,authors,externalIds,url,openAccessPdf"
@@ -17,15 +17,9 @@ def search(query: str, max_results: int = 20, api_key: str = "") -> Generator[di
         "fields": FIELDS,
     }
 
-    try:
-        resp = requests.get(BASE_URL, params=params, headers=headers, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"[SemanticScholar] Request error: {e}")
-        return
+    data = get_json(BASE_URL, params=params, headers=headers, secret=api_key)
 
-    for paper in data.get("data", []):
+    for paper in data.get("data") or []:
         abstract = paper.get("abstract") or ""
         if not abstract:
             continue

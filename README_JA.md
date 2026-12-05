@@ -11,7 +11,7 @@
 
 | 機能 | 説明 |
 |------|------|
-| 📄 スマートドキュメント解析 | PDF 3 層解析：GROBID ML → フォントサイズ解析 → Regex。主要な会議・学術誌フォーマット全対応 |
+| 📄 スマートドキュメント解析 | PDF 三層解析：GROBID ML（任意）→ フォントサイズ解析 → Regex |
 | 🔎 マルチソース検索 | Semantic Scholar、arXiv、CrossRef、台湾 NDLTD、Google Scholar、Springer |
 | 📚 データベース範囲 | IEEE、ACM、Springer 学術誌・書籍、Elsevier、Nature、arXiv、台湾学位論文 — 2 億件以上 |
 | 📊 類似度分析 | TF-IDF コサイン + N-gram フィンガープリント + キーワード重複（3 層） |
@@ -36,6 +36,12 @@ Plagiarism/
 ├── src/
 │   ├── i18n.py                   # 多言語翻訳辞書（繁中/英/日）
 │   ├── document_parser.py        # PDF / DOCX テキスト抽出
+│   ├── config.py                 # 実行制限
+│   ├── security.py               # 出力エスケープと無害化
+│   ├── parse_service.py          # 解析の制御とタイムアウト
+│   ├── parse_worker.py           # 分離された解析プロセス
+│   ├── search_service.py         # 並列検索とスコア計算
+│   ├── report.py                 # 結果表示と CSV 出力
 │   ├── text_processor.py         # タイトル・要旨・キーワード抽出
 │   ├── similarity.py             # 類似度スコア計算
 │   ├── fingerprint.py            # Winnowing N-gram フィンガープリント
@@ -80,6 +86,17 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 ブラウザが `http://localhost:8501` で開きます。
+
+---
+
+## 🔒 セキュリティとパフォーマンス
+
+- **ローカル専用**：認証機能がないため、既定では `localhost` のみで待ち受けます。LAN に公開する場合は明示的に `streamlit run app.py --server.address 0.0.0.0`
+- **プライバシー**：PDF は既定でローカル解析します。学術 API へ送るのはタイトルとキーワードから作る検索文字列のみです（GROBID を有効にするとファイル全体を送信します）。
+- **アップロード制限**：PDF / `.docx` のみ（旧 `.doc` は非対応）、最大 20 MB。解析は時間・メモリ上限付きの別プロセスで実行し、先頭 40 ページ／60,000 文字を読み取ります。
+- **並列検索**：全ソースを同時に検索（全体で最大 45 秒）。失敗・タイムアウトしたソースは警告表示します。
+- **設定**：`src/config.py` を参照。すべて `PC_*` 環境変数で上書きできます。
+- **テスト**：`python -m unittest discover -s tests -t .`
 
 ---
 
@@ -229,13 +246,13 @@ streamlit run app.py
 
 | 解析層 | 使用タイミング | 利点 |
 |--------|-------------|------|
-| 🤖 GROBID | デフォルト（PDF アップロード時に自動呼び出し） | ML ベース。IEEE / ACM / Springer / Nature / arXiv など全主要フォーマットを設定不要で対応 |
-| 📐 フォントサイズ＋レイアウト解析 | GROBID タイムアウト・失敗時 | ローカル実行。x0-start 帯状密度でカラム溝を検出し `within_bbox` で左右カラムを個別抽出；溝越えワード検出で全幅ヘッダー（タイトル／著者）と2段組本文を自動分離；9 pt エッジパディングでカラム端文字の切り捨てを防止；ドロップキャップとページヘッダーを除外 |
+| 🤖 GROBID | サイドバーで「外部 GROBID」を有効にした場合のみ（PDF 全体が第三者へ送信されるため既定はオフ） | 主要な形式（IEEE / ACM / Springer / Nature / arXiv など）に対応 |
+| 📐 フォントサイズ＋レイアウト解析 | GROBID が無効または失敗 | ローカル実行。x0-start 帯状密度でカラム溝を検出し `within_bbox` で左右カラムを個別抽出；溝越えワード検出で全幅ヘッダー（タイトル／著者）と2段組本文を自動分離；9 pt エッジパディングでカラム端文字の切り捨てを防止；ドロップキャップとページヘッダーを除外 |
 | 🔤 正規表現 | DOCX または上位 2 層が両方失敗した場合 | IEEE inline `Abstract—` 形式の検出と著者行アーティファクトの除外 |
 
 **検証済み2段組フォーマット**：IEEE Transactions（2段組・摘要も段組内）、ACM SIGCONF スタイル論文（連合学習）——どちらも正しい段組順序で抽出でき、文字の混在や単語の結合は発生しません。
 
-> **GROBID の遅延について**：Hugging Face の公開スペースを使用しています。コールドスタート時の初回呼び出しは 10〜30 秒かかることがあります。自前で Docker ホストする場合は `document_parser.py` の `_GROBID_URL` を変更してください。
+> **GROBID の遅延について**：Hugging Face の公開スペースを使用しています。コールドスタート時の初回呼び出しは 10〜30 秒かかることがあります。高速化やプライバシー保護には GROBID を Docker で自己ホストし、環境変数 `PC_GROBID_URL` で指定してください。
 
 ### Semantic Scholar API キーの取得
 1. https://www.semanticscholar.org/product/api にアクセス
@@ -294,6 +311,7 @@ WIN_SIZE = 4    # Winnowing ウィンドウサイズ
 | scikit-learn | TF-IDF 類似度計算 |
 | requests | HTTP API 呼び出し（Springer / CrossRef 含む） |
 | pandas | データ処理・CSV エクスポート |
-| jieba | 中国語トークナイザー（フォールバック） |
 | beautifulsoup4 + lxml | NDLTD HTML 解析 |
 | scholarly | Google Scholar 検索 |
+| defusedxml | 安全な XML 解析 |
+| psutil | 解析プロセスのメモリ監視 |

@@ -1,34 +1,33 @@
 """Search arXiv via its public Atom feed API (no key required)."""
 
 import re
-import requests
 from typing import Generator
 
-BASE_URL = "http://export.arxiv.org/api/query"
+from src.searchers.http import get
+
+BASE_URL = "https://export.arxiv.org/api/query"
 
 
 def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[dict, None, None]:
     # api_key is unused (arXiv needs none) but kept so every searcher shares
     # one call signature for src/sources.py's uniform dispatch.
     params = {
-        "search_query": f"all:{query}",
+        "search_query": f"all:{_plain(query)}",
         "start": 0,
         "max_results": max_results,
         "sortBy": "relevance",
         "sortOrder": "descending",
     }
 
-    try:
-        resp = requests.get(BASE_URL, params=params, timeout=15)
-        resp.raise_for_status()
-    except requests.RequestException as e:
-        print(f"[arXiv] Request error: {e}")
-        return
-
-    entries = _parse_atom(resp.text)
-    for entry in entries:
+    resp = get(BASE_URL, params=params)
+    for entry in _parse_atom(resp.text):
         if entry.get("abstract"):
             yield entry
+
+
+def _plain(query: str) -> str:
+    """Drop characters that are operators in the arXiv query language."""
+    return " ".join(re.sub(r'["():]', " ", query).split())
 
 
 def _parse_atom(xml_text: str) -> list[dict]:

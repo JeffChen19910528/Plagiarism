@@ -11,7 +11,7 @@
 
 | 功能 | 說明 |
 |------|------|
-| 📄 智慧文件解析 | PDF 三層解析：GROBID ML → 字型大小分析 → Regex；支援所有主流會議格式 |
+| 📄 智慧文件解析 | PDF 三層解析：GROBID ML（選用）→ 字型大小分析 → Regex；支援所有主流會議格式 |
 | 🔎 多來源搜尋 | Semantic Scholar、arXiv、CrossRef、碩博士論文網、Google Scholar、Springer |
 | 📚 資料庫涵蓋 | IEEE、ACM、Springer 期刊與書籍、Elsevier、Nature、arXiv、台灣碩博士論文等 200M+ 篇 |
 | 📊 相似度計算 | TF-IDF 餘弦相似度 + N-gram 指紋比對 + 關鍵字重疊三層分析 |
@@ -36,6 +36,12 @@ Plagiarism/
 │   └── config.toml               # 關閉統計與 email 詢問
 ├── src/
 │   ├── document_parser.py        # PDF / DOCX 文字擷取
+│   ├── config.py                 # 執行限制設定
+│   ├── security.py               # 輸出編碼與清理
+│   ├── parse_service.py          # 解析排程與逾時控制
+│   ├── parse_worker.py           # 隔離的解析行程
+│   ├── search_service.py         # 平行搜尋與評分
+│   ├── report.py                 # 結果呈現與 CSV 匯出
 │   ├── text_processor.py         # 題目、摘要、關鍵字擷取
 │   ├── similarity.py             # TF-IDF 相似度計算
 │   ├── i18n.py                   # 多語系翻譯字典（繁中/英/日）
@@ -88,6 +94,17 @@ streamlit run app.py
 
 ---
 
+## 🔒 安全性與效能
+
+- **只監聽本機**：本工具沒有登入機制，預設只接受 `localhost` 連線。若確定要分享給區網：`streamlit run app.py --server.address 0.0.0.0`
+- **隱私**：PDF 預設在本機解析。送到外部學術 API 的只有由題目與關鍵字組成的搜尋字串（勾選 GROBID 時則會上傳整份檔案）。
+- **上傳限制**：僅接受 PDF / `.docx`（不支援舊版 `.doc`）、上限 20 MB；解析於獨立行程執行，有逾時與記憶體上限。只讀取前 40 頁／60,000 字元。
+- **來源平行搜尋**：所有來源同時查詢，整體上限 45 秒；查詢失敗或逾時的來源會明確顯示警告。
+- **可調參數**：見 `src/config.py`，皆可用 `PC_*` 環境變數覆寫。
+- **測試**：`python -m unittest discover -s tests -t .`
+
+---
+
 ## 📖 使用教學
 
 ### Step 1：上傳論文
@@ -109,7 +126,7 @@ streamlit run app.py
 
 ### Step 3：開始比對
 
-點擊「🚀 開始比對」按鈕，系統依序搜尋各資料庫，進度條會顯示目前進度。
+點擊「🚀 開始比對」按鈕，系統同時搜尋各資料庫，進度條會顯示目前進度。
 
 ### Step 4：查看結果
 
@@ -232,13 +249,13 @@ streamlit run app.py
 
 | 解析層 | 使用時機 | 優點 |
 |--------|---------|------|
-| 🤖 GROBID | 預設（PDF 上傳時自動呼叫） | 支援所有主流格式（IEEE / ACM / Springer / Nature / arXiv 等），不需手動設定 |
-| 📐 字型大小 + 版型分析 | GROBID 逾時或失敗 | 純本機執行；以 x0-start 帶狀密度偵測欄間距；用 `within_bbox` 分欄萃取左右欄；利用跨槽字詞偵測自動分離全版標題區（標題／作者）與雙欄內文；加 9 pt 邊緣補正防止欄邊字元被截斷；依字體大小跳過 Drop Cap 與頁首 |
+| 🤖 GROBID | 僅在側邊欄勾選「使用外部 GROBID」時（預設關閉，因整份 PDF 會上傳到第三方） | 支援所有主流格式（IEEE / ACM / Springer / Nature / arXiv 等） |
+| 📐 字型大小 + 版型分析 | GROBID 未啟用或失敗 | 純本機執行；以 x0-start 帶狀密度偵測欄間距；用 `within_bbox` 分欄萃取左右欄；利用跨槽字詞偵測自動分離全版標題區（標題／作者）與雙欄內文；加 9 pt 邊緣補正防止欄邊字元被截斷；依字體大小跳過 Drop Cap 與頁首 |
 | 🔤 Regex | DOCX 或前兩層均失敗 | 處理 IEEE inline `Abstract—` 等常見格式，搭配作者行偵測避免誤判 |
 
 **已驗證的雙欄格式**：IEEE Transactions（雙欄、摘要在欄中）、ACM SIGCONF 風格論文（聯邦學習）——兩者均能正確分欄萃取，不再有文字交錯或詞語合併問題。
 
-> **GROBID 延遲說明**：使用 Hugging Face 公開空間，冷啟動時首次呼叫約需 10–30 秒；後續請求通常在 3–5 秒內完成。如需更快速度，可自行架設 GROBID Docker 並修改 `document_parser.py` 的 `_GROBID_URL`。
+> **GROBID 延遲說明**：使用 Hugging Face 公開空間，冷啟動時首次呼叫約需 10–30 秒；後續請求通常在 3–5 秒內完成。如需更快速度或避免資料外流，可自行架設 GROBID Docker，並以環境變數 `PC_GROBID_URL` 指定。
 
 ### 取得 Semantic Scholar API Key
 
@@ -316,6 +333,7 @@ WIN_SIZE = 4    # Winnowing 視窗大小
 | scikit-learn | TF-IDF 相似度計算 |
 | requests | HTTP API 呼叫（含 Springer / CrossRef） |
 | pandas | 資料整理與 CSV 匯出 |
-| jieba | 中文斷詞（備用） |
 | beautifulsoup4 + lxml | NDLTD 碩博士論文網 HTML 解析 |
 | scholarly | Google Scholar 搜尋 |
+| defusedxml | 安全的 XML 解析 |
+| psutil | 解析行程記憶體監控 |

@@ -1,7 +1,10 @@
 """Search CrossRef API (free, covers broad academic journals)."""
 
-import requests
 from typing import Generator
+
+from src.searchers.http import get_json
+from src.security import clean_text
+from src import config
 
 BASE_URL = "https://api.crossref.org/works"
 MAILTO = "plagiarism-checker@example.com"  # CrossRef polite pool
@@ -17,13 +20,7 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
         "mailto": MAILTO,
     }
 
-    try:
-        resp = requests.get(BASE_URL, params=params, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-    except requests.RequestException as e:
-        print(f"[CrossRef] Request error: {e}")
-        return
+    data = get_json(BASE_URL, params=params)
 
     items = data.get("message", {}).get("items", [])
     for item in items:
@@ -32,8 +29,7 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
             continue
 
         # CrossRef wraps abstract in JATS XML tags
-        import re
-        abstract = re.sub(r"<[^>]+>", " ", abstract).strip()
+        abstract = clean_text(abstract, config.MAX_ABSTRACT_CHARS)
         if len(abstract) < 30:
             continue
 
