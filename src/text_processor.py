@@ -1,6 +1,7 @@
 """Extract structured information (title, abstract, keywords) from raw paper text."""
 
 import re
+from collections import Counter
 from typing import Optional
 
 
@@ -188,11 +189,8 @@ def _extract_important_words(text: str, top_n: int = 10) -> list[str]:
         "propose", "proposed", "present", "show", "shows", "results", "using",
     }
     words = re.findall(r"\b[a-zA-Z]{4,}\b", text.lower())
-    freq: dict[str, int] = {}
-    for w in words:
-        if w not in stopwords:
-            freq[w] = freq.get(w, 0) + 1
-    return sorted(freq, key=lambda w: freq[w], reverse=True)[:top_n]
+    freq = Counter(w for w in words if w not in stopwords)
+    return [w for w, _ in freq.most_common(top_n)]
 
 
 def _clean(text: str) -> str:

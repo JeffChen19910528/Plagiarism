@@ -13,6 +13,7 @@ phrases will be caught.
 
 import re
 import unicodedata
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 # Winnowing parameters
@@ -39,18 +40,6 @@ class FingerprintResult:
     @property
     def has_matches(self) -> bool:
         return len(self.matched_segments) > 0
-
-
-# ── Public API ─────────────────────────────────────────────────────────────────
-
-def compute_fingerprint(source_text: str, candidate_text: str) -> FingerprintResult:
-    """Return fingerprint similarity between source and candidate texts."""
-    src_fp   = _fingerprint(source_text)
-    cand_fp  = _fingerprint(candidate_text)
-    score    = _jaccard(src_fp, cand_fp) * 100
-
-    segments = _find_matching_segments(source_text, candidate_text)
-    return FingerprintResult(score=round(score, 1), matched_segments=segments)
 
 
 # ── Winnowing internals ────────────────────────────────────────────────────────
@@ -134,42 +123,71 @@ def _sentence_windows(text: str, window: int = 3) -> list[str]:
     return [" ".join(sents[i: i + window]) for i in range(len(sents) - window + 1)]
 
 
-def _find_matching_segments(
-    source_text: str,
-    candidate_text: str,
-    min_score: float = 0.01,   # minimum Jaccard to report (lower = more sensitive)
-    top_n: int = 5,             # max matched paragraphs to return
-) -> list[MatchedSegment]:
-    """For each source paragraph, find the best-matching snippet in candidate."""
-    source_paras = _split_paragraphs(source_text)
-    cand_windows = _sentence_windows(candidate_text)
+# ── Public API ─────────────────────────────────────────────────────────────────
 
-    # Pre-compute candidate fingerprints
-    cand_fps = [_fingerprint(w) for w in cand_windows]
+class FingerprintIndex:
+    """Fingerprints of the uploaded paper, computed once and then compared
+    against any number of candidates."""
 
-    matches: list[MatchedSegment] = []
+    def __init__(self, source_text: str):
+        self._document = _fingerprint(source_text)
+        self._paragraphs = [
+            (idx, para, fp)
+            for idx, para in enumerate(_split_paragraphs(source_text))
+            if (fp := _fingerprint(para))
+        ]
 
-    for idx, para in enumerate(source_paras):
-        src_fp = _fingerprint(para)
-        if not src_fp:
-            continue
+    def compare(
+        self,
+        candidate_text: str,
+        min_score: float = 0.01,   # minimum Jaccard to report (lower = more sensitive)
+        top_n: int = 5,             # max matched paragraphs to return
+    ) -> FingerprintResult:
+        """Return fingerprint similarity between the source and a candidate."""
+        score = _jaccard(self._document, _fingerprint(candidate_text)) * 100
+        segments = self._matching_segments(candidate_text, min_score, top_n)
+        return FingerprintResult(score=round(score, 1), matched_segments=segments)
 
-        best_score = 0.0
-        best_snippet = ""
-        for cand_win, cand_fp in zip(cand_windows, cand_fps):
-            j = _jaccard(src_fp, cand_fp)
-            if j > best_score:
-                best_score = j
-                best_snippet = cand_win
+    def _matching_segments(
+        self, candidate_text: str, min_score: float, top_n: int,
+    ) -> list[MatchedSegment]:
+        """For each source paragraph, find the best-matching snippet in candidate."""
+        windows = _sentence_windows(candidate_text)
+        window_fps = [_fingerprint(w) for w in windows]
 
-        if best_score >= min_score:
-            matches.append(MatchedSegment(
-                source_paragraph=para[:300],
-                candidate_snippet=best_snippet[:300],
-                overlap_score=round(best_score * 100, 1),
-                paragraph_index=idx,
-            ))
+        # Inverted index hash -> windows, so that only pairs which actually
+        # share a hash are ever compared.
+        postings: dict[int, list[int]] = defaultdict(list)
+        for window_id, fp in enumerate(window_fps):
+            for h in fp:
+                postings[h].append(window_id)
 
-    # Return top matches sorted by score
-    matches.sort(key=lambda m: m.overlap_score, reverse=True)
-    return matches[:top_n]
+        matches: list[MatchedSegment] = []
+        for idx, para, src_fp in self._paragraphs:
+            shared: Counter[int] = Counter()
+            for h in src_fp:
+                shared.update(postings.get(h, ()))
+
+            best_score, best_window = 0.0, -1
+            for window_id, inter in shared.items():
+                score = inter / (len(src_fp) + len(window_fps[window_id]) - inter)
+                # ties go to the earliest window
+                if score > best_score or (score == best_score and window_id < best_window):
+                    best_score, best_window = score, window_id
+
+            if best_score >= min_score:
+                matches.append(MatchedSegment(
+                    source_paragraph=para[:300],
+                    candidate_snippet=windows[best_window][:300],
+                    overlap_score=round(best_score * 100, 1),
+                    paragraph_index=idx,
+                ))
+
+        # Top matches sorted by score
+        matches.sort(key=lambda m: m.overlap_score, reverse=True)
+        return matches[:top_n]
+
+
+def compute_fingerprint(source_text: str, candidate_text: str) -> FingerprintResult:
+    """One-off comparison. Use FingerprintIndex to compare many candidates."""
+    return FingerprintIndex(source_text).compare(candidate_text)

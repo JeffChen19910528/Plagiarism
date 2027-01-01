@@ -3,9 +3,12 @@
 import time
 from typing import Generator
 
+from src.models import Paper
+from src.searchers.common import join_authors
 
-def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[dict, None, None]:
-    """Yield paper dicts from Google Scholar.
+
+def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[Paper, None, None]:
+    """Yield papers from Google Scholar.
 
     Note: scholarly scrapes Google Scholar and may be rate-limited.
     If it fails, a warning is printed and the generator returns empty.
@@ -41,9 +44,7 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
 
             authors_raw = bib.get("author", [])
             if isinstance(authors_raw, list):
-                authors = ", ".join(str(a) for a in authors_raw[:3])
-                if len(authors_raw) > 3:
-                    authors += " et al."
+                authors = join_authors([str(a) for a in authors_raw])
             else:
                 authors = str(authors_raw)
 
@@ -59,14 +60,14 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
                 or ""
             )
 
-            yield {
-                "title": title,
-                "abstract": abstract,
-                "year": year,
-                "authors": authors,
-                "url": url,
-                "source": "Google Scholar",
-            }
+            yield Paper(
+                title=title,
+                abstract=abstract,
+                year=year,
+                authors=authors,
+                url=url,
+                source="Google Scholar",
+            )
             count += 1
 
             # Brief pause to reduce chance of being blocked

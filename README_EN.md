@@ -29,24 +29,24 @@ A plagiarism detection tool designed for graduate students. Upload your thesis (
 ```
 Plagiarism/
 ├── start.bat                     # One-click launcher (Windows)
-├── app.py                        # Streamlit main app
-├── requirements.txt              # Python dependencies
-├── .streamlit/
-│   └── config.toml               # Disable usage stats & email prompt
+├── app.py                        # Streamlit entry point (wiring only)
+├── requirements.txt
+├── .streamlit/config.toml
 ├── src/
-│   ├── i18n.py                   # Multi-language translations (zh/en/ja)
-│   ├── document_parser.py        # PDF / DOCX text extraction
-│   ├── text_processor.py         # Title, abstract, keyword extraction
-│   ├── similarity.py             # Similarity scoring
-│   ├── fingerprint.py            # Winnowing N-gram fingerprint algorithm
-│   ├── sources.py                # Search source registry (single source of truth for the UI & search loop)
-│   └── searchers/
-│       ├── semantic_scholar.py   # Semantic Scholar API (incl. IEEE/ACM)
-│       ├── arxiv_searcher.py     # arXiv Atom API
-│       ├── crossref_searcher.py  # CrossRef REST API
-│       ├── ndltd_searcher.py     # Taiwan NDLTD (web scraping)
-│       ├── google_scholar.py     # Google Scholar (scholarly library)
-│       └── springer_searcher.py  # Springer journals & books (API or CrossRef fallback)
+│   ├── document_parser.py        # PDF / DOCX parsing flow (three tiers)
+│   ├── parsing/                  # GROBID / layout analysis / PDF text extraction
+│   ├── text_processor.py
+│   ├── similarity.py             # Scoring, de-duplication, ranking, risk thresholds
+│   ├── tfidf.py                  # Reusable TF-IDF comparison
+│   ├── fingerprint.py            # Winnowing N-gram
+│   ├── sources.py                # Source registry
+│   ├── search_service.py         # Concurrent multi-source search
+│   ├── models.py                 # Shared data model (Paper)
+│   ├── report.py                 # CSV report
+│   ├── i18n.py                   # zh / en / ja
+│   ├── ui/                       # Streamlit sidebar and result views
+│   └── searchers/                # One searcher per database (shared CrossRef client)
+├── tests/                        # Unit tests (python -m pytest tests)
 └── README.md / README_EN.md / README_JA.md
 ```
 
@@ -237,7 +237,7 @@ User uploads PDF/DOCX
 
 **Two-column formats tested**: IEEE Transactions (two-column, abstract in columns), ACM SIGCONF-style federated-learning paper — both extract correctly with proper column order and no word merging.
 
-> **GROBID latency note**: Uses the public Hugging Face Space. Cold-start on the first call can take 10–30 s; subsequent calls typically take 3–5 s. To use a self-hosted instance, change `_GROBID_URL` in `document_parser.py`.
+> **GROBID latency note**: Uses the public Hugging Face Space. Cold-start on the first call can take 10–30 s; subsequent calls typically take 3–5 s. To use a self-hosted instance, change `_GROBID_URL` in `src/parsing/grobid.py`.
 
 ### Get a Semantic Scholar API Key
 1. Go to https://www.semanticscholar.org/product/api
@@ -251,15 +251,10 @@ User uploads PDF/DOCX
 4. Without a key, the tool automatically falls back to CrossRef (results still returned, but slightly fewer)
 
 ### Customize Risk Thresholds
-In `src/similarity.py`, edit the `risk_tier` property:
+In `src/similarity.py`, edit the `HIGH_RISK_SCORE` / `MEDIUM_RISK_SCORE` constants:
 ```python
-@property
-def risk_tier(self) -> str:
-    if self.combined_score >= 60:   # change this
-        return "high"
-    if self.combined_score >= 35:   # change this
-        return "medium"
-    return "low"
+HIGH_RISK_SCORE = 60     # change this
+MEDIUM_RISK_SCORE = 35   # change this
 ```
 
 ### Tune N-gram Fingerprint Sensitivity

@@ -30,24 +30,24 @@
 ```
 Plagiarism/
 ├── start.bat                     # 一鍵啟動（Windows）
-├── app.py                        # Streamlit 主程式（Web UI）
-├── requirements.txt              # Python 套件清單
-├── .streamlit/
-│   └── config.toml               # 關閉統計與 email 詢問
+├── app.py                        # Streamlit 主程式（只負責串接各層）
+├── requirements.txt
+├── .streamlit/config.toml
 ├── src/
-│   ├── document_parser.py        # PDF / DOCX 文字擷取
-│   ├── text_processor.py         # 題目、摘要、關鍵字擷取
-│   ├── similarity.py             # TF-IDF 相似度計算
-│   ├── i18n.py                   # 多語系翻譯字典（繁中/英/日）
-│   ├── fingerprint.py            # Winnowing N-gram 指紋比對演算法
-│   ├── sources.py                # 搜尋來源註冊表（UI 與比對迴圈的單一資料來源）
-│   └── searchers/
-│       ├── semantic_scholar.py   # Semantic Scholar API（含 IEEE/ACM）
-│       ├── arxiv_searcher.py     # arXiv Atom API
-│       ├── crossref_searcher.py  # CrossRef REST API
-│       ├── ndltd_searcher.py     # 台灣碩博士論文網（爬蟲）
-│       ├── google_scholar.py     # Google Scholar（scholarly 套件）
-│       └── springer_searcher.py  # Springer 期刊與書籍（API 或 CrossRef fallback）
+│   ├── document_parser.py        # PDF / DOCX 解析流程（三層備援）
+│   ├── parsing/                  # GROBID / 版面分析 / PDF 文字擷取
+│   ├── text_processor.py
+│   ├── similarity.py             # 評分、去重、排序、風險門檻
+│   ├── tfidf.py                  # 可重用的 TF-IDF 比對
+│   ├── fingerprint.py            # Winnowing N-gram
+│   ├── sources.py                # Source registry
+│   ├── search_service.py         # 多來源並行搜尋
+│   ├── models.py                 # 共用資料模型（Paper）
+│   ├── report.py                 # CSV 報告
+│   ├── i18n.py                   # zh / en / ja
+│   ├── ui/                       # Streamlit 側邊欄與結果畫面
+│   └── searchers/                # 各資料庫搜尋器（含共用的 CrossRef 客戶端）
+├── tests/                        # 單元測試（python -m pytest tests）
 └── README.md / README_EN.md / README_JA.md
 ```
 
@@ -238,7 +238,7 @@ streamlit run app.py
 
 **已驗證的雙欄格式**：IEEE Transactions（雙欄、摘要在欄中）、ACM SIGCONF 風格論文（聯邦學習）——兩者均能正確分欄萃取，不再有文字交錯或詞語合併問題。
 
-> **GROBID 延遲說明**：使用 Hugging Face 公開空間，冷啟動時首次呼叫約需 10–30 秒；後續請求通常在 3–5 秒內完成。如需更快速度，可自行架設 GROBID Docker 並修改 `document_parser.py` 的 `_GROBID_URL`。
+> **GROBID 延遲說明**：使用 Hugging Face 公開空間，冷啟動時首次呼叫約需 10–30 秒；後續請求通常在 3–5 秒內完成。如需更快速度，可自行架設 GROBID Docker 並修改 `src/parsing/grobid.py` 的 `_GROBID_URL`。
 
 ### 取得 Semantic Scholar API Key
 
@@ -255,16 +255,11 @@ streamlit run app.py
 
 ### 自訂風險門檻
 
-在 `src/similarity.py` 修改 `risk_tier` 屬性中的數值：
+在 `src/similarity.py` 修改 `HIGH_RISK_SCORE` / `MEDIUM_RISK_SCORE` 常數：
 
 ```python
-@property
-def risk_tier(self) -> str:
-    if self.combined_score >= 60:   # 修改此值
-        return "high"
-    if self.combined_score >= 35:   # 修改此值
-        return "medium"
-    return "low"
+HIGH_RISK_SCORE = 60     # 修改此值
+MEDIUM_RISK_SCORE = 35   # 修改此值
 ```
 
 ### 調整 N-gram 指紋敏感度

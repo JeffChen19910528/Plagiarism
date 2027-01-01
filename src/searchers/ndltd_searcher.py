@@ -1,9 +1,11 @@
 """Search Taiwan NDLTD — 國家圖書館碩博士論文知識加值系統 (ndltd.ncl.edu.tw)."""
 
 import re
-import requests
 from typing import Generator
-from urllib.parse import quote
+
+import requests
+
+from src.models import Paper
 
 SEARCH_URL = "https://ndltd.ncl.edu.tw/cgi-bin/gs32/gsweb.cgi"
 HEADERS = {
@@ -17,8 +19,8 @@ HEADERS = {
 }
 
 
-def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[dict, None, None]:
-    """Yield thesis dicts from Taiwan NDLTD.
+def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[Paper, None, None]:
+    """Yield theses from Taiwan NDLTD.
 
     api_key is unused (NDLTD needs none) but kept so every searcher shares
     one call signature for src/sources.py's uniform dispatch.
@@ -81,18 +83,18 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
             href = link.get("href", "")
             if not href.startswith("http"):
                 href = "https://ndltd.ncl.edu.tw" + href
-            yield {
-                "title": title,
-                "abstract": "",
-                "year": None,
-                "authors": "",
-                "url": href,
-                "source": "碩博士論文網",
-            }
+            yield Paper(
+                title=title,
+                abstract="",
+                year=None,
+                authors="",
+                url=href,
+                source="碩博士論文網",
+            )
             count += 1
 
 
-def _parse_row(row) -> dict | None:
+def _parse_row(row) -> Paper | None:
     cells = row.find_all("td")
     if len(cells) < 2:
         return None
@@ -120,17 +122,17 @@ def _parse_row(row) -> dict | None:
     # Abstract from sibling row or detail page (best-effort)
     abstract = _extract_abstract_from_sibling(row)
 
-    return {
-        "title": title,
-        "abstract": abstract,
-        "year": year,
-        "authors": authors,
-        "url": href,
-        "source": "碩博士論文網",
-    }
+    return Paper(
+        title=title,
+        abstract=abstract,
+        year=year,
+        authors=authors,
+        url=href,
+        source="碩博士論文網",
+    )
 
 
-def _parse_block(block) -> dict | None:
+def _parse_block(block) -> Paper | None:
     title_el = block.find(["h2", "h3", "h4", "a", "strong"])
     if not title_el:
         return None
@@ -150,14 +152,14 @@ def _parse_block(block) -> dict | None:
     authors = _extract_author([texts])
     abstract = _extract_abstract_inline(block)
 
-    return {
-        "title": title,
-        "abstract": abstract,
-        "year": year,
-        "authors": authors,
-        "url": href,
-        "source": "碩博士論文網",
-    }
+    return Paper(
+        title=title,
+        abstract=abstract,
+        year=year,
+        authors=authors,
+        url=href,
+        source="碩博士論文網",
+    )
 
 
 def _extract_year(texts: list[str]) -> int | None:

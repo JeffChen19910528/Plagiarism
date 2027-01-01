@@ -1,13 +1,17 @@
 """Search arXiv via its public Atom feed API (no key required)."""
 
 import re
-import requests
 from typing import Generator
+
+import requests
+
+from src.models import Paper
+from src.searchers.common import join_authors
 
 BASE_URL = "http://export.arxiv.org/api/query"
 
 
-def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[dict, None, None]:
+def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[Paper, None, None]:
     # api_key is unused (arXiv needs none) but kept so every searcher shares
     # one call signature for src/sources.py's uniform dispatch.
     params = {
@@ -27,11 +31,11 @@ def search(query: str, max_results: int = 10, api_key: str = "") -> Generator[di
 
     entries = _parse_atom(resp.text)
     for entry in entries:
-        if entry.get("abstract"):
+        if entry.abstract:
             yield entry
 
 
-def _parse_atom(xml_text: str) -> list[dict]:
+def _parse_atom(xml_text: str) -> list[Paper]:
     """Minimal Atom parser — avoids feedparser dependency."""
     entries = []
     for block in re.findall(r"<entry>(.*?)</entry>", xml_text, re.DOTALL):
@@ -43,18 +47,14 @@ def _parse_atom(xml_text: str) -> list[dict]:
         year_match = re.search(r"<published>(\d{4})", block)
         year = int(year_match.group(1)) if year_match else None
         authors = re.findall(r"<name>(.*?)</name>", block)
-        author_str = ", ".join(authors[:3])
-        if len(authors) > 3:
-            author_str += " et al."
-
-        entries.append({
-            "title": title,
-            "abstract": abstract,
-            "year": year,
-            "authors": author_str,
-            "url": link,
-            "source": "arXiv",
-        })
+        entries.append(Paper(
+            title=title,
+            abstract=abstract,
+            year=year,
+            authors=join_authors(authors),
+            url=link,
+            source="arXiv",
+        ))
     return entries
 
 

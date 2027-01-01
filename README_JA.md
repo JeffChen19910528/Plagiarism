@@ -29,24 +29,24 @@
 ```
 Plagiarism/
 ├── start.bat                     # ワンクリック起動（Windows）
-├── app.py                        # Streamlit メインアプリ
-├── requirements.txt              # Python 依存ライブラリ
-├── .streamlit/
-│   └── config.toml               # 統計・メール確認を無効化
+├── app.py                        # Streamlit エントリーポイント（各層の接続のみ）
+├── requirements.txt
+├── .streamlit/config.toml
 ├── src/
-│   ├── i18n.py                   # 多言語翻訳辞書（繁中/英/日）
-│   ├── document_parser.py        # PDF / DOCX テキスト抽出
-│   ├── text_processor.py         # タイトル・要旨・キーワード抽出
-│   ├── similarity.py             # 類似度スコア計算
-│   ├── fingerprint.py            # Winnowing N-gram フィンガープリント
-│   ├── sources.py                # 検索ソース registry（UI と検索ループの単一情報源）
-│   └── searchers/
-│       ├── semantic_scholar.py   # Semantic Scholar API（IEEE/ACM 含む）
-│       ├── arxiv_searcher.py     # arXiv Atom API
-│       ├── crossref_searcher.py  # CrossRef REST API
-│       ├── ndltd_searcher.py     # 台湾 NDLTD（スクレイピング）
-│       ├── google_scholar.py     # Google Scholar（scholarly ライブラリ）
-│       └── springer_searcher.py  # Springer 学術誌・書籍（API または CrossRef フォールバック）
+│   ├── document_parser.py        # PDF / DOCX 解析フロー（3 段階）
+│   ├── parsing/                  # GROBID / レイアウト解析 / PDF テキスト抽出
+│   ├── text_processor.py
+│   ├── similarity.py             # スコア計算・重複除去・順位付け・リスクしきい値
+│   ├── tfidf.py                  # 再利用可能な TF-IDF 比較
+│   ├── fingerprint.py            # Winnowing N-gram
+│   ├── sources.py                # Source registry
+│   ├── search_service.py         # 複数ソースの並列検索
+│   ├── models.py                 # 共有データモデル（Paper）
+│   ├── report.py                 # CSV レポート
+│   ├── i18n.py                   # zh / en / ja
+│   ├── ui/                       # Streamlit サイドバーと結果表示
+│   └── searchers/                # データベース別の検索モジュール（CrossRef クライアント共有）
+├── tests/                        # ユニットテスト（python -m pytest tests）
 └── README.md / README_EN.md / README_JA.md
 ```
 
@@ -235,7 +235,7 @@ streamlit run app.py
 
 **検証済み2段組フォーマット**：IEEE Transactions（2段組・摘要も段組内）、ACM SIGCONF スタイル論文（連合学習）——どちらも正しい段組順序で抽出でき、文字の混在や単語の結合は発生しません。
 
-> **GROBID の遅延について**：Hugging Face の公開スペースを使用しています。コールドスタート時の初回呼び出しは 10〜30 秒かかることがあります。自前で Docker ホストする場合は `document_parser.py` の `_GROBID_URL` を変更してください。
+> **GROBID の遅延について**：Hugging Face の公開スペースを使用しています。コールドスタート時の初回呼び出しは 10〜30 秒かかることがあります。自前で Docker ホストする場合は `src/parsing/grobid.py` の `_GROBID_URL` を変更してください。
 
 ### Semantic Scholar API キーの取得
 1. https://www.semanticscholar.org/product/api にアクセス
@@ -249,15 +249,10 @@ streamlit run app.py
 4. キーなしの場合は CrossRef に自動フォールバック（結果は取得できますが件数は若干少なくなります）
 
 ### リスクしきい値のカスタマイズ
-`src/similarity.py` の `risk_tier` プロパティを編集：
+`src/similarity.py` の `HIGH_RISK_SCORE` / `MEDIUM_RISK_SCORE` 定数を編集：
 ```python
-@property
-def risk_tier(self) -> str:
-    if self.combined_score >= 60:   # この値を変更
-        return "high"
-    if self.combined_score >= 35:   # この値を変更
-        return "medium"
-    return "low"
+HIGH_RISK_SCORE = 60     # この値を変更
+MEDIUM_RISK_SCORE = 35   # この値を変更
 ```
 
 ### N-gram フィンガープリントの感度調整
